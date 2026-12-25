@@ -49,7 +49,7 @@ def get_sid():
         data = response.json()
         sid = data.get("session", {}).get("sid")
         if sid:
-            print(f"✅ SID obtained: {sid}")
+            print("✅ Pi-hole authentication succeeded.")
             return sid
         else:
             print("❌ Failed to get SID.")
@@ -103,11 +103,11 @@ def produce_api_ideas():
         return
     
     topics = {
-        "network_devices": "pi-hole.ideas.network-devices",
-        "top_clients": "pi-hole.ideas.top-clients",
-        "upstreams": "pi-hole.ideas.upstreams",
-        "ftl_status": "pi-hole.ideas.ftl-status",
-        "queries": "pi-hole.ideas.queries"
+        "network_devices": config.PIHOLE_IDEAS_TOPIC_NETWORK_DEVICES,
+        "top_clients": config.PIHOLE_IDEAS_TOPIC_TOP_CLIENTS,
+        "upstreams": config.PIHOLE_IDEAS_TOPIC_UPSTREAMS,
+        "ftl_status": config.PIHOLE_IDEAS_TOPIC_FTL_STATUS,
+        "queries": config.PIHOLE_IDEAS_TOPIC_QUERIES
     }
     
     while True:

@@ -1,29 +1,30 @@
-Reduce PowerShell prompt:
-Function Prompt { "$( (Get-Location | Split-Path -Leaf) )> " }
+Run from the repository root with the Python environment active.
+See README.md for the .env file, database setup and Raspberry Pi prerequisites.
 
-Access PostgreSQL inside the Docker container:
-docker exec -it postgres psql -U postgres
+Offline checks
+python -m pytest -q tests/test_contracts.py
+python -m src.producers.producer_5_faker --test
 
-View Producer 1 logs:
-sudo journalctl -u kafka-pihole-producer -f
+Check Compose configuration without starting services
+docker compose config --quiet
 
-Run local log testing scripts:
-python -m tests.test_pihole_log_reader
-python -m tests.test_pihole_log_api
+Start a fresh local environment
+docker compose up -d kafka postgres
+docker compose exec postgres pg_isready -U postgres
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --list
 
-Pi-hole log file:
-/var/log/pihole/pihole.log
+Prepare Faker once, then run each Python command in a separate terminal
+docker compose exec postgres createdb -U postgres faker
+python -m src.consumers.consumer_5_faker
+python -m src.producers.producer_5_faker
 
-Start Kafka container:
-docker start kafka
+Inspect the person package after receiving fake-data.person
+docker compose exec postgres psql -U postgres -d faker -c "SELECT * FROM faker_person ORDER BY id DESC LIMIT 1"
 
-Stop and start all containers:
-docker-compose down
-docker-compose up -d
-
-Run a Kafka consumer inside Docker:
-docker exec -it kafka bash
-/opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic pi-hole.logs.file --from-beginning
+Live commands for optional flows
+Consumers with --test still use their regular Kafka groups and can advance offsets.
+Producers 2-4 with --test still use HTTP, plus SSH (3) or PostgreSQL (4).
 
 Run Consumer 1 locally:
 python -m src.consumers.consumer_1_logs --test
@@ -51,6 +52,9 @@ python -m src.consumers.consumer_3_api_ideas --test
 
 ---
 
+Prepare the catalog before starting producer 4
+python -m scripts.insert_public_apis
+
 Run Producer 4 locally:
 python -m src.producers.producer_4_public_apis
 python -m src.producers.producer_4_public_apis --test
@@ -61,18 +65,8 @@ python -m src.consumers.consumer_4_public_apis --test
 
 ---
 
-Run Producer 5 locally:
-python -m src.producers.producer_5_faker
-python -m src.producers.producer_5_faker --test
-
-Run Consumer 5 locally:
-python -m src.consumers.consumer_5_faker
-python -m src.consumers.consumer_5_faker --test
-
----
-
-Kafka UI:
-http://localhost:8080/
-
-Verify whether Kafka is running in KRaft mode:
-docker exec -it kafka bash -c "ls /opt/kafka/bin | grep kraft"
+Optional dashboards
+docker compose up -d kafka-ui kafdrop akhq
+Kafka UI http://localhost:8080/
+Kafdrop http://localhost:9000/
+AKHQ http://localhost:8081/

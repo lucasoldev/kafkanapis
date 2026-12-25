@@ -1,11 +1,10 @@
 import psycopg2
-import sys
 from config import config
 
 # Configurações do PostgreSQL
 PG_HOST = 'localhost'
 PG_PORT = config.POSTGRES_PORT
-PG_DB = 'public_apis'
+PG_DB = config.DB_PUBLIC_APIS
 PG_USER = config.POSTGRES_USER
 PG_PASSWORD = config.POSTGRES_PASSWORD
 
@@ -43,17 +42,19 @@ def insert_api(conn, site_name, description, url, get_endpoint, return_example=N
     cur = conn.cursor()
     cur.execute("""
         INSERT INTO public_apis (site_name, description, url, get_endpoint, return_example)
-        VALUES (%s, %s, %s, %s, %s)
+        SELECT %s, %s, %s, %s, %s
+        WHERE NOT EXISTS (SELECT 1 FROM public_apis WHERE get_endpoint = %s)
     """, (
         site_name,
         description,
         url,
         get_endpoint,
-        return_example
+        return_example,
+        get_endpoint
     ))
     conn.commit()
     cur.close()
-    print(f"✅ Inserted: {site_name}")
+
 
 def main():
     conn = connect_db()
@@ -164,7 +165,7 @@ def main():
             api["return_example"]
         )
     
-    print("\n✅ All APIs inserted successfully!")
+    print("\n✅ API catalog ready!")
     conn.close()
 
 if __name__ == "__main__":

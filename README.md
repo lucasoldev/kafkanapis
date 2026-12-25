@@ -1,7 +1,7 @@
 # Kafka n APIs
 
-[![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/)
-[![Kafka](https://img.shields.io/badge/Apache%20Kafka-3.6+-231F20.svg)](https://kafka.apache.org/)
+[![Python](https://img.shields.io/badge/Python-3.12-blue.svg)](https://www.python.org/)
+[![Kafka](https://img.shields.io/badge/Apache%20Kafka-4.1.1-231F20.svg)](https://kafka.apache.org/)
 
 **Streaming Pi-hole DNS events, Public API data, and Localhost Random Data through Kafka**
 
@@ -31,7 +31,7 @@
 |--------|-------------|
 | **Pi-hole (local)** | Tails `/var/log/pihole/pihole.log` from a **systemd service on a Raspberry Pi** |
 | **Pi-hole (API logs)** | Polls `/api/logs/dnsmasq`, `/logs/ftl`, `/logs/webserver` |
-| **Pi-hole (API)** | Fetches `/devices`, `/top_clients`, `/upstreams`, `/ftl`, `/system`, `/queries` |
+| **Pi-hole (API)** | Fetches `/network/devices`, `/stats/top_clients`, `/stats/upstreams`, `/info/ftl`, `/queries` |
 | **Public APIs** | External data from multiple free test APIs. See the [APIS_REFERENCE.md](APIS_REFERENCE.md) file for the full list. |
 | **Faker Data Generator** | Synthetic data (people, companies, random text) generated directly with `Faker` library |
 
@@ -65,7 +65,7 @@ From there, **five independent consumers** subscribe to these topics and process
 
 ---
 
-### 🗂️ Directory Tree
+## Project Structure
 
 ```
 kafkanapis/
@@ -79,8 +79,6 @@ kafkanapis/
 ├── mermaid-diagrams/
 │   ├── architecture-code.mmd
 │   ├── architecture.png
-│   ├── project-structure.mmd
-│   ├── project_structure.png
 │   └── workflow.png
 ├── raspberry-files/
 │   ├── .env
@@ -110,6 +108,7 @@ kafkanapis/
 │       └── producer_5_faker.py
 ├── tests/
 │   ├── __init__.py
+│   ├── test_contracts.py
 │   ├── test.py
 │   ├── test_pihole_ideas_api.py
 │   ├── test_pihole_log_api.py
@@ -138,7 +137,7 @@ kafkanapis/
 | File | Description |
 |---------|-----------|
 | `producer_2_api_logs.py` | Polls Pi-hole API logs (`/logs/dnsmasq`, `/logs/ftl`, `/logs/webserver`) |
-| `producer_3_api_ideas.py` | Fetches data from Pi-hole API endpoints (`/devices`, `/top_clients`, `/upstreams`, `/ftl`, `/system`, `/queries`) |
+| `producer_3_api_ideas.py` | Fetches data from Pi-hole API endpoints (`/network/devices`, `/stats/top_clients`, `/stats/upstreams`, `/info/ftl`, `/queries`) |
 | `producer_4_public_apis.py` | Fetches data from public APIs |
 | `producer_5_faker.py` | Generates synthetic data using the `Faker` library |
 
@@ -146,10 +145,10 @@ kafkanapis/
 
 | File | Description |
 |---------|-----------|
-| `consumer_1_logs.py` | Subscribes to `pi_hole_logs_file` (local logs) |
-| `consumer_2_api_logs.py` | Subscribes to `pi_hole_logs_api` (API logs) |
-| `consumer_3_api_ideas.py` | Subscribes to `pi_hole_data_endpoints` (metrics) |
-| `consumer_4_public_apis.py` | Subscribes to `public_api_data` (public APIs) |
+| `consumer_1_logs.py` | Subscribes to `pi-hole.logs.file` (local logs) |
+| `consumer_2_api_logs.py` | Subscribes to `pi-hole.logs.api.*` (API logs) |
+| `consumer_3_api_ideas.py` | Subscribes to `pi-hole.ideas.*` (metrics) |
+| `consumer_4_public_apis.py` | Subscribes to `public_apis_results` (public APIs) |
 | `consumer_5_faker.py` | Subscribes to `fake-data.*` topics (Faker data) |
 
 
@@ -168,7 +167,7 @@ The interface is under active development and will soon be fully integrated into
 
 ---
 
-## ✨ Features
+## Features
 
 | Category | Feature |
 |----------|---------|
@@ -185,13 +184,13 @@ The interface is under active development and will soon be fully integrated into
 
 ---
 
-## 🛠️ Tech Stack
+## Tech Stack
 
 | Layer          | Technology |
 |----------------|------------|
 | **Messaging**  | [Apache Kafka](https://kafka.apache.org/) |
-| **Producers**  | [Python](https://www.python.org/) + [`kafka-python`](https://kafka-python.readthedocs.io/) (Raspberry Pi + Windows) |
-| **Consumers**  | Python microservices |
+| **Producers**  | `confluent_kafka` locally and `kafka-python` on the Raspberry Pi |
+| **Consumers**  | Python with `confluent_kafka` |
 | **HTTP**       | [`requests`](https://docs.python-requests.org/) |
 | **APIs**       | [Pi-hole](https://pi-hole.net/), External data from multiple free test APIs. See the [APIS_REFERENCE.md](APIS_REFERENCE.md) file for the full list. |
 | **Data**       | [`pandas`](https://pandas.pydata.org/) |
@@ -202,193 +201,129 @@ The interface is under active development and will soon be fully integrated into
 
 ---
 
-## 🚀 Getting Started
+## Getting Started
 
-### Prerequisites
+Run **Faker → Kafka → PostgreSQL** with Python 3.12, Docker Engine and Compose v2 or later. This flow generates synthetic events locally. Pi-hole, SSH and the GUI are optional.
 
-- Python 3.10+
-- Docker & Docker Compose
-- Pi-hole instance accessible on your network
-- A Raspberry Pi (optional, if running the local log producer remotely)
+### 1. Prepare the host
 
-### 1. Clone the repository
+Run all local commands from the repository root. Start with a fresh clone and an unused Docker environment. Compose uses fixed container names and a persistent PostgreSQL volume. Check for conflicts before starting it. The sample credentials and plaintext ports are for isolated development.
 
 ```bash
-git clone https://github.com/SEU_USUARIO/kafka-n-apis.git
-cd kafka-n-apis
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+cp .env-example .env
+python -m pytest -q tests/test_contracts.py
+docker compose config --quiet
 ```
 
-### 2. Start Kafka
+On PowerShell, activate with `\.venv\Scripts\Activate.ps1` and copy with `Copy-Item .env-example .env`. Keep an existing `.env` and merge changes manually. Compose and Python both read this file. Keep credentials private.
+
+### 2. Start Kafka and PostgreSQL
 
 ```bash
-docker-compose up -d
+docker compose up -d kafka postgres
+docker compose exec postgres pg_isready -U postgres
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+python -c "from confluent_kafka.admin import AdminClient; from config import config; print(AdminClient({'bootstrap.servers': config.KAFKA_BOOTSTRAP}).list_topics(timeout=10).brokers)"
 ```
 
-> Uses `apache/kafka:latest` (KRaft mode). Brokers available at `localhost:9092`.
-
-**Verify Kafka is running:**
+Wait for PostgreSQL to accept connections and both Kafka commands to succeed. An empty topic list is fine. The host should see `localhost:9092`. Create the application database once, using the sample user and `FAKER_DB` value below.
 
 ```bash
-docker ps | grep kafka
+docker compose exec postgres createdb -U postgres faker
 ```
 
-**Expected output:**
-```
-<container_id>   apache/kafka:latest   "/opt/kafka/bin/kafka…"   Up  0.0.0.0:9092->9092/tcp
-```
+### 3. Follow an event
 
-### 3. Install Python dependencies
+Activate the virtual environment in each terminal. Start the consumer first. It creates ten tables in `faker`. Topic warnings can appear until the producer publishes to each topic.
 
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Configure environment
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env` with your Pi-hole URL, API tokens, and Kafka bootstrap.
-
-### 5. Configure the Raspberry Pi producer (if using local logs)
-
-**On your Raspberry Pi:**
-
-```bash
-cd /home/pi/kafka-pihole-producer
-cp .env.example .env
-# Edit .env with your Windows PC IP address for KAFKA_BOOTSTRAP
-
-# Create and activate virtual environment
-python3 -m venv venv
-source venv/bin/activate
-pip install kafka-python python-dotenv
-
-# Enable and start the systemd service
-sudo systemctl enable kafka-pihole-producer
-sudo systemctl start kafka-pihole-producer
-```
-
-### 6. Run the Faker producer (generates synthetic data on Windows)
-
-```bash
-python -m src.producers.faker_producer
-```
-
-### 7. Run the consumers (five separate terminals on Windows)
-
-**Consumer 1 (local logs):**
-```bash
-python -m src.consumers.consumer_1_logs
-```
-
-**Consumer 2 (API logs):**
-```bash
-python -m src.consumers.consumer_2_api_logs
-```
-
-**Consumer 3 (Metrics and system data):**
-```bash
-python -m src.consumers.consumer_3_api_ideas
-```
-
-**Consumer 4 (Public APIs):**
-```bash
-python -m src.consumers.consumer_4_public_apis
-```
-
-**Consumer 5 (Faker data):**
 ```bash
 python -m src.consumers.consumer_5_faker
 ```
 
----
-
-## 🖥️ Usage
-
-### Quick test with Kafka Console (produce & consume)
-
-**First, enter the Kafka container:**
+In a second terminal run the producer. Every five seconds it picks a package from [faker_packages.json](faker_packages.json) and sends a JSON event.
 
 ```bash
-docker exec -it kafka bash
+python -m src.producers.producer_5_faker
 ```
 
-**Produce a test message:**
+After the consumer reports a message, match its `fake-data.<package>` topic to `faker_<package>`. For example, after `fake-data.person`, compare the name, email and phone with the generated event. The consumer maps `phone_number` to `phone` and `cellphone_number` to `cellphone`. For a different first event, substitute its table in the first query.
 
 ```bash
-echo "test" | kafka-console-producer --bootstrap-server localhost:9092 --topic test
+docker compose exec postgres psql -U postgres -d faker -c "SELECT * FROM faker_person ORDER BY id DESC LIMIT 1"
+docker compose exec postgres psql -U postgres -d faker -c "SELECT name, email, phone, cellphone FROM faker_person ORDER BY id DESC LIMIT 1"
 ```
 
-**Consume the test message:**
-
-```bash
-kafka-console-consumer --bootstrap-server localhost:9092 --topic test --from-beginning --max-messages 1
-```
-
-**Exit the container:**
-
-```bash
-exit
-```
-
-### List all Kafka topics
-
-```bash
-docker exec -it kafka kafka-topics.sh --list --bootstrap-server localhost:9092
-```
-
-### List consumer groups
-
-```bash
-docker exec -it kafka kafka-consumer-groups.sh --bootstrap-server localhost:9092 --list
-```
-
-### Top 3 from Pi-hole topic
-
-```bash
-docker exec -it kafka kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic pi_hole_logs_file --from-beginning --max-messages 3
-```
-
-### Running consumers (if not already running)
-
-**Consumer 1 (local logs):**
-```bash
-python -m src.consumers.consumer_1_logs
-```
-
-**Consumer 2 (API logs):**
-```bash
-python -m src.consumers.consumer_2_api_logs
-```
-
-**Consumer 3 (Metrics and system data):**
-```bash
-python -m src.consumers.consumer_3_api_ideas
-```
-
-**Consumer 4 (Public APIs):**
-```bash
-python -m src.consumers.consumer_4_public_apis
-```
-
-**Consumer 5 (Faker data):**
-```bash
-python -m src.consumers.consumer_5_faker
-```
-
----
+Stop each Python loop with Ctrl+C. On a disposable setup, `docker compose stop kafka postgres` stops the two services and retains their containers and data.
 
 ## Configuration
 
-| Variable              | Description                     | Default           |
-|-----------------------|---------------------------------|-------------------|
-| `KAFKA_BOOTSTRAP`     | Kafka bootstrap server          | `localhost:9092`  |
-| `PIHOLE_URL`          | Pi-hole admin API URL           | —                 |
-| `PIHOLE_API_TOKEN`    | Pi-hole API token               | —                 |
-| `PIHOLE_LOG_PATH`     | Path to local pihole.log        | `/var/log/pihole/pihole.log` |
-| `KAFKA_BOOTSTRAP_RPI` | Kafka bootstrap for Raspberry Pi | `YOUR_WINDOWS_IP:9092` |
+The backend uses `confluent_kafka` and `psycopg2-binary`. All local clients use `KAFKA_BOOTSTRAP`. PostgreSQL clients use localhost with `POSTGRES_PORT`, `POSTGRES_USER` and `POSTGRES_PASSWORD`. The SQL examples assume the names in [.env-example](.env-example). Substitute your configured names if they differ.
+
+- **Host** — Set both `KAFKA_PORT=19092` and `KAFKA_BOOTSTRAP=localhost:19092` before startup to try another port. Repeat the two Kafka checks above. The host should see port 19092.
+- **Containers** — Kafka advertises `kafka:9092` internally. Optional interfaces start with `docker compose up -d kafka-ui kafdrop akhq`. Open Kafka UI on port 8080, Kafdrop on 9000 or AKHQ on 8081. The pinned Kafdrop image targets amd64.
+- **LAN** — For a remote producer, set `KAFKA_HOST_IP` to the broker host's reachable LAN address and use that address with `KAFKA_PORT` in both bootstrap settings. Restrict access to trusted clients. The advertised address does not restrict the interfaces Docker publishes on.
+
+### Optional flows
+
+| Flow | Topics | Source settings | Database setting |
+|---|---|---|---|
+| 1 · Log file | `PIHOLE_LOG_TOPIC` on the Pi must match local `PIHOLE_LOCAL_LOG_TOPIC` | Pi-side `PIHOLE_LOG_PATH`, readable by the service user | `PIHOLE_DB_LOCAL_LOGS` |
+| 2 · API logs | Fixed prefix `pi-hole.logs.api.` with `dnsmasq`, `ftl`, `webserver` | `PIHOLE_BASE_URL` ending in `/api`, `PIHOLE_ADM_PWD` | `PIHOLE_DB_API_LOGS` |
+| 3 · Metrics | Five shared `PIHOLE_IDEAS_TOPIC_*` values | `PIHOLE_DNS_URL` without `/api`, `PIHOLE_ADM_PWD`, `RASPBERRY_SSH_HOST`, `RASPBERRY_SSH_USER`, `RASPBERRY_SSH_PASSWORD` for uptime | `PIHOLE_DB_API_IDEAS` |
+| 4 · Public APIs | `PUBLIC_APIS_TOPIC` | Internet access and a populated catalog | `DB_PUBLIC_APIS` |
+| 5 · Faker | Ten `fake-data.*` topics | Local JSON file and Faker | `FAKER_DB` |
+
+For existing deployments, retain the active topic names on both ends. Flow 3 now reads the same settings in both processes. To keep receiving the producer's original dotted topics, copy the five dotted values from the example before restarting either process. Flow 2 ignores the old `PIHOLE_API_LOG_TOPIC` setting.
+
+**Raspberry Pi only** — The file producer uses `kafka-python`. Its separate environment uses [raspberry-files/requirements.txt](raspberry-files/requirements.txt) and [raspberry-files/.env-example](raspberry-files/.env-example). Run `python producer.py` from that directory only when setting up a dedicated producer. Avoid running a second copy alongside systemd.
+
+**Optional GUI** — The prototype in `tests/pyqt-test.py` needs PyQt6 and qtawesome in a desktop environment. Its hardcoded Windows interpreter path must match the local installation.
+
+### SQL for flows 1–4
+
+Prepare only the flows you need. Run `docker compose exec postgres psql -U postgres -d postgres` and paste the relevant blocks into **psql** once on an empty instance. Use `\q` to exit.
+
+```sql
+-- Flow 1
+CREATE DATABASE pihole_local_logs;
+\connect pihole_local_logs
+CREATE TABLE dns_logs (
+    id SERIAL PRIMARY KEY, timestamp TIMESTAMP, client_ip TEXT, domain TEXT,
+    raw TEXT, source TEXT, timestamp_epoch DOUBLE PRECISION
+);
+
+-- Flow 2
+CREATE DATABASE pihole_api_logs;
+\connect pihole_api_logs
+CREATE TABLE api_logs (
+    id SERIAL PRIMARY KEY, timestamp TIMESTAMP, message TEXT, prio TEXT, origin TEXT
+);
+
+-- Flow 3
+CREATE DATABASE pihole_api_ideas;
+
+-- Flow 4
+CREATE DATABASE public_apis;
+```
+
+Consumer 3 creates its five metrics tables. Consumer 4 creates `public_apis_results`. Before running producer 4, initialize the separate catalog table in `DB_PUBLIC_APIS` from the repository root. Repeating the load skips existing endpoints. On a clean database both counts should remain 13.
+
+```bash
+python -m scripts.insert_public_apis
+docker compose exec postgres psql -U postgres -d public_apis -c "SELECT count(*), count(DISTINCT get_endpoint) FROM public_apis"
+```
+
+## Usage
+
+See [PROJECT_COMMANDS.txt](PROJECT_COMMANDS.txt) for the modules to launch in separate terminals.
+
+**Offline checks** — Run `python -m pytest -q tests/test_contracts.py` alone. It checks subscriptions and Faker SQL parameters with simulated clients. Other scripts under `tests/` may contact live services. To preview synthetic data offline, run `python -m src.producers.producer_5_faker --test` and interrupt with Ctrl+C.
+
+**Live checks** — Consumers with `--test` skip database writes but join their normal Kafka groups and can advance offsets. Producers with `--test` skip publishing. Producer 1 still tails a file, producers 2 and 3 call Pi-hole, producer 3 also uses SSH, and producer 4 reads PostgreSQL and calls external APIs. Use disposable resources for these checks.
 
 ---
 

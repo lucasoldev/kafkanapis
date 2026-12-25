@@ -24,7 +24,7 @@ SHOW_RECEIVED_MESSAGES = True  # Set to False to disable
 # ============================================================
 PG_HOST = 'localhost'
 PG_PORT = config.POSTGRES_PORT
-PG_DB = config.FAKER_DB  # <-- Variável a ser adicionada no config e .env
+PG_DB = config.FAKER_DB
 PG_USER = config.POSTGRES_USER
 PG_PASSWORD = config.POSTGRES_PASSWORD
 
@@ -189,12 +189,45 @@ def ensure_tables(conn):
     conn.commit()
     cur.close()
 
+# Only these fixed identifiers are interpolated into SQL.
+PACKAGE_COLUMNS = {
+    "fake-data.person": ("faker_person", ['name', 'first_name', 'last_name', 'email', 'phone', 'cellphone', 'cpf', 'rg', 'job']),
+    "fake-data.address": ("faker_address", ['street', 'number', 'city', 'state', 'state_abbr', 'zipcode', 'country', 'full_address']),
+    "fake-data.internet": ("faker_internet", ['url', 'domain', 'ipv4', 'ipv6', 'mac', 'user_agent', 'slug']),
+    "fake-data.text": ("faker_text", ['sentence', 'paragraph', 'text', 'word', 'words']),
+    "fake-data.numbers": ("faker_numbers", ['random_int', 'random_digit', 'random_number', 'pyint', 'pystr']),
+    "fake-data.dates": ("faker_dates", ['date', 'datetime', 'time', 'date_this_year', 'date_this_month', 'future_date', 'past_date']),
+    "fake-data.credit": ("faker_credit", ['card_number', 'card_provider', 'card_security_code', 'iban', 'bic']),
+    "fake-data.company": ("faker_company", ['name', 'suffix', 'catch_phrase', 'industry']),
+    "fake-data.misc": ("faker_misc", ['color', 'hex_color', 'uuid', 'file_extension', 'mime_type', 'emoji', 'password']),
+    "fake-data.geo": ("faker_geo", ['latitude', 'longitude', 'coordinate']),
+}
+
+# SQL column to event key, scoped by table because "name" has two meanings.
+EVENT_KEYS = {
+    "faker_person": {"phone": "phone_number", "cellphone": "cellphone_number"},
+    "faker_address": {
+        "street": "street_name", "number": "building_number",
+        "zipcode": "postcode", "full_address": "address",
+    },
+    "faker_internet": {"domain": "domain_name", "mac": "mac_address"},
+    "faker_dates": {"datetime": "date_time"},
+    "faker_credit": {
+        "card_number": "credit_card_number", "card_provider": "credit_card_provider",
+        "card_security_code": "credit_card_security_code", "bic": "swift",
+    },
+    "faker_company": {"name": "company", "suffix": "company_suffix", "industry": "job"},
+    "faker_misc": {"color": "color_name", "uuid": "uuid4"},
+}
+
+
 def insert_data(conn, data, table_name, fields):
     """Generic insert function for Faker data."""
     cur = conn.cursor()
     placeholders = ', '.join(['%s'] * len(fields))
     columns = ', '.join(fields)
-    values = [data.get(field) for field in fields]
+    keys = EVENT_KEYS.get(table_name, {})
+    values = [data.get(keys.get(field, field), data.get(field)) for field in fields]
     
     query = f"INSERT INTO {table_name} (timestamp, {columns}) VALUES (%s, {placeholders})"
     cur.execute(query, [datetime.now()] + values)
@@ -212,18 +245,7 @@ def main():
     }
     
     consumer = Consumer(conf)
-    topics = [
-        'fake-data.person',
-        'fake-data.address',
-        'fake-data.internet',
-        'fake-data.text',
-        'fake-data.numbers',
-        'fake-data.dates',
-        'fake-data.credit',
-        'fake-data.company',
-        'fake-data.misc',
-        'fake-data.geo'
-    ]
+    topics = list(PACKAGE_COLUMNS)
     consumer.subscribe(topics)
     
     conn = connect_db()
@@ -252,38 +274,9 @@ def main():
                 print(f"   Data: {json.dumps(data, indent=2)[:200]}...")
             
             if not TEST_MODE:
-                # Map topic to table and fields
-                if source == 'fake-data.person':
-                    fields = ['name', 'first_name', 'last_name', 'email', 'phone', 'cellphone', 'cpf', 'rg', 'job']
-                    insert_data(conn, data, 'faker_person', fields)
-                elif source == 'fake-data.address':
-                    fields = ['street', 'number', 'city', 'state', 'state_abbr', 'zipcode', 'country', 'full_address']
-                    insert_data(conn, data, 'faker_address', fields)
-                elif source == 'fake-data.internet':
-                    fields = ['url', 'domain', 'ipv4', 'ipv6', 'mac', 'user_agent', 'slug']
-                    insert_data(conn, data, 'faker_internet', fields)
-                elif source == 'fake-data.text':
-                    fields = ['sentence', 'paragraph', 'text', 'word', 'words']
-                    insert_data(conn, data, 'faker_text', fields)
-                elif source == 'fake-data.numbers':
-                    fields = ['random_int', 'random_digit', 'random_number', 'pyint', 'pystr']
-                    insert_data(conn, data, 'faker_numbers', fields)
-                elif source == 'fake-data.dates':
-                    fields = ['date', 'datetime', 'time', 'date_this_year', 'date_this_month', 'future_date', 'past_date']
-                    insert_data(conn, data, 'faker_dates', fields)
-                elif source == 'fake-data.credit':
-                    fields = ['card_number', 'card_provider', 'card_security_code', 'iban', 'bic']
-                    insert_data(conn, data, 'faker_credit', fields)
-                elif source == 'fake-data.company':
-                    fields = ['name', 'suffix', 'catch_phrase', 'industry']
-                    insert_data(conn, data, 'faker_company', fields)
-                elif source == 'fake-data.misc':
-                    fields = ['color', 'hex_color', 'uuid', 'file_extension', 'mime_type', 'emoji', 'password']
-                    insert_data(conn, data, 'faker_misc', fields)
-                elif source == 'fake-data.geo':
-                    fields = ['latitude', 'longitude', 'coordinate']
-                    insert_data(conn, data, 'faker_geo', fields)
-            
+                table, fields = PACKAGE_COLUMNS[source]
+                insert_data(conn, data, table, fields)
+
             time.sleep(0.1)
             
     except KeyboardInterrupt:

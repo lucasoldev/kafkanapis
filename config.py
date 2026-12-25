@@ -24,16 +24,14 @@ class Config:
     KAFKA_BOOTSTRAP = os.getenv('KAFKA_BOOTSTRAP')
     PIHOLE_LOCAL_LOG_TOPIC = os.getenv('PIHOLE_LOCAL_LOG_TOPIC')
     PUBLIC_APIS_TOPIC = os.getenv('PUBLIC_APIS_TOPIC')
-    PIHOLE_API_LOG_TOPIC = os.getenv('PIHOLE_API_LOG_TOPIC')
-
-    
+    PIHOLE_API_LOG_TOPIC = os.getenv('PIHOLE_API_LOG_TOPIC')  # Legacy setting
 
     # Pi-hole API Ideas Topics
-    PIHOLE_IDEAS_TOPIC_NETWORK_DEVICES = os.getenv('PIHOLE_IDEAS_TOPIC_NETWORK_DEVICES')
-    PIHOLE_IDEAS_TOPIC_TOP_CLIENTS = os.getenv('PIHOLE_IDEAS_TOPIC_TOP_CLIENTS')
-    PIHOLE_IDEAS_TOPIC_UPSTREAMS = os.getenv('PIHOLE_IDEAS_TOPIC_UPSTREAMS')
-    PIHOLE_IDEAS_TOPIC_FTL_STATUS = os.getenv('PIHOLE_IDEAS_TOPIC_FTL_STATUS')
-    PIHOLE_IDEAS_TOPIC_QUERIES = os.getenv('PIHOLE_IDEAS_TOPIC_QUERIES')
+    PIHOLE_IDEAS_TOPIC_NETWORK_DEVICES = os.getenv('PIHOLE_IDEAS_TOPIC_NETWORK_DEVICES', 'pi-hole.ideas.network-devices')
+    PIHOLE_IDEAS_TOPIC_TOP_CLIENTS = os.getenv('PIHOLE_IDEAS_TOPIC_TOP_CLIENTS', 'pi-hole.ideas.top-clients')
+    PIHOLE_IDEAS_TOPIC_UPSTREAMS = os.getenv('PIHOLE_IDEAS_TOPIC_UPSTREAMS', 'pi-hole.ideas.upstreams')
+    PIHOLE_IDEAS_TOPIC_FTL_STATUS = os.getenv('PIHOLE_IDEAS_TOPIC_FTL_STATUS', 'pi-hole.ideas.ftl-status')
+    PIHOLE_IDEAS_TOPIC_QUERIES = os.getenv('PIHOLE_IDEAS_TOPIC_QUERIES', 'pi-hole.ideas.queries')
     
     # PostgreSQL
     POSTGRES_USER = os.getenv('POSTGRES_USER')
@@ -43,6 +41,7 @@ class Config:
     # Database names
     PIHOLE_DB_LOCAL_LOGS = os.getenv('PIHOLE_DB_LOCAL_LOGS', 'pihole_local_logs')
     PIHOLE_DB_API_LOGS = os.getenv('PIHOLE_DB_API_LOGS', 'pihole_api_logs')
+    FAKER_DB = os.getenv('FAKER_DB', 'faker')
     DB_PUBLIC_APIS = os.getenv('DB_PUBLIC_APIS', 'public_apis')
     PIHOLE_DB_API_IDEAS = os.getenv('PIHOLE_DB_API_IDEAS', 'pihole_api_ideas')
 

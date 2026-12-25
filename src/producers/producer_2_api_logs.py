@@ -52,7 +52,7 @@ def get_sid():
             data = response.json()
             sid = data.get("session", {}).get("sid")
             if sid:
-                print(f"✅ SID obtained: {sid}")
+                print("✅ Pi-hole authentication succeeded.")
                 return sid
         except requests.exceptions.RequestException as e:
             print(f"⚠️ Attempt {attempt+1}: Error - {e}")
@@ -63,12 +63,12 @@ def get_sid():
 
 def get_logs(endpoint, sid, nextID=None):
     url = f"{PIHOLE_URL}{endpoint}"
-    params = {"sid": sid}
+    params = {}
     if nextID is not None:
         params["nextID"] = nextID
     
     try:
-        response = requests.get(url, params=params, verify=False)
+        response = requests.get(url, headers={"X-FTL-SID": sid}, params=params, verify=False)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
