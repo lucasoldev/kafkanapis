@@ -5,10 +5,10 @@ import random
 from decimal import Decimal
 from datetime import date, datetime
 from faker import Faker
-from confluent_kafka import Producer
+from confluent_kafka import KafkaException, Producer
+from src.faker_topics import PACKAGES
 from config import config
 
-# Configurações
 KAFKA_BOOTSTRAP = config.KAFKA_BOOTSTRAP
 
 TEST_MODE = "--test" in sys.argv
@@ -16,93 +16,103 @@ if TEST_MODE:
     print("🧪 Running in TEST MODE - no messages will be sent to Kafka")
     print("=" * 60)
 
-if not TEST_MODE:
-    producer = Producer({'bootstrap.servers': KAFKA_BOOTSTRAP})
-else:
-    producer = None
-
 SHOW_SENT_MESSAGES = True
 
-# Inicializa o Faker para português do Brasil
-fake = Faker('pt_BR')
+fake = Faker("pt_BR")
 
-# Carrega os pacotes do arquivo JSON
-with open('faker_packages.json', 'r', encoding='utf-8') as f:
-    PACKAGES = json.load(f)
 
 def convert_to_serializable(obj):
-    """Converte objetos não serializáveis para tipos JSON."""
-    if hasattr(obj, 'to_dict'):  # Para objetos que tenham método to_dict
+    """Convert Faker values to JSON-compatible types."""
+    if hasattr(obj, "to_dict"):
         return obj.to_dict()
-    if hasattr(obj, '__dict__'):  # Para objetos com __dict__
+    if hasattr(obj, "__dict__"):
         return obj.__dict__
     if isinstance(obj, Decimal):
-        return float(obj)  # Converte Decimal para float
+        return float(obj)
     if isinstance(obj, datetime):
         return obj.isoformat()
     if isinstance(obj, date):
         return obj.isoformat()
-    return str(obj)  # Fallback: converte para string
+    return str(obj)
+
 
 def generate_package(package_name):
-    """Gera um pacote completo de dados chamando todos os métodos da categoria."""
+    """Generate every field in the selected package."""
     package = PACKAGES[package_name]
     data = {}
-    for method in package['methods']:
+    for method in package["methods"]:
         try:
             generator = getattr(fake, method)
             data[method] = generator()
-        except:
+        except Exception:
             data[method] = None
     return data
 
-def delivery_report(err, msg):
-    if err is not None:
-        print(f"❌ Message delivery failed: {err}")
-    else:
-        if SHOW_SENT_MESSAGES:
-            print(f"✅ Message delivered to {msg.topic()} [{msg.partition()}]")
 
 def produce_fake_data():
-    """Loop infinito escolhendo aleatoriamente um pacote do Faker e enviando para o tópico correspondente."""
-    print(f"📡 Generating random fake data for {len(PACKAGES)} topics")
-    print(f"📡 Kafka: {KAFKA_BOOTSTRAP}")
-    
-    try:
-        while True:
-            # Escolhe um pacote aleatório
-            package_name = random.choice(list(PACKAGES.keys()))
-            package = PACKAGES[package_name]
-            topic = package['topic']
-            
-            # Gera os dados completos do pacote
-            data = generate_package(package_name)
-            data['package'] = package_name
-            data['timestamp'] = time.time()
-            
-            if SHOW_SENT_MESSAGES:
-                print(f"\n📡 Sending to {topic}:")
-                print(f"   Package: {package_name}")
-                print(f"   Data: {json.dumps(data, default=convert_to_serializable, indent=2)[:200]}...")
-            
-            if not TEST_MODE and producer:
-                producer.produce(
-                    topic,
-                    value=json.dumps(data, default=convert_to_serializable),
-                    key=package_name,
-                    callback=delivery_report
-                )
-                producer.flush()
-            elif TEST_MODE:
-                print("🧪 TEST MODE: Data generated but not sent to Kafka")
-            
-            time.sleep(5)
-            
-    except KeyboardInterrupt:
-        print("\n🛑 Producer interrupted.")
-    finally:
-        if producer:
-            producer.close()
+    """Publish one package every five seconds and service delivery callbacks."""
+    failed = False
 
-if __name__ == '__main__':
-    produce_fake_data()
+    def delivery_report(err, msg):
+        nonlocal failed
+        if err is not None:
+            failed = True
+            print(f"Delivery failed for {msg.topic()}: {err}", file=sys.stderr)
+        elif SHOW_SENT_MESSAGES:
+            print(f"Message delivered to {msg.topic()} [{msg.partition()}]")
+
+    producer = None
+    try:
+        if not TEST_MODE:
+            producer = Producer(
+                {
+                    "bootstrap.servers": KAFKA_BOOTSTRAP,
+                    "allow.auto.create.topics": False,
+                    "delivery.timeout.ms": 10000,
+                    "request.timeout.ms": 3000,
+                }
+            )
+        while not failed:
+            package_name = random.choice(list(PACKAGES))
+            topic = PACKAGES[package_name]["topic"]
+            data = generate_package(package_name)
+            data.update(package=package_name, timestamp=time.time())
+            if SHOW_SENT_MESSAGES:
+                print(f"Package {package_name} for {topic}:")
+                print(json.dumps(data, default=convert_to_serializable, indent=2)[:200])
+            if TEST_MODE:
+                time.sleep(5)
+                continue
+
+            producer.produce(
+                topic,
+                value=json.dumps(data, default=convert_to_serializable),
+                key=package_name,
+                callback=delivery_report,
+            )
+            next_send = time.monotonic() + 5
+            while not failed and (delay := next_send - time.monotonic()) > 0:
+                producer.poll(min(0.2, delay))
+    except KeyboardInterrupt:
+        print("Producer interrupted.")
+    except (BufferError, KafkaException) as exc:
+        failed = True
+        print(f"Publish failed: {exc}", file=sys.stderr)
+    finally:
+        if producer is not None:
+            try:
+                pending = producer.flush(2)
+                if pending:
+                    failed = True
+                    print(
+                        f"Unconfirmed messages at shutdown: {pending}", file=sys.stderr
+                    )
+                    producer.purge()
+                    producer.poll(0)
+            finally:
+                producer.close()
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(produce_fake_data())

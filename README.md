@@ -215,7 +215,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m pip check
 cp .env-example .env
-python -m pytest -q tests/test_contracts.py
+python -m pytest -q tests/test_contracts.py tests/test_faker_reliability.py
 docker compose config --quiet
 ```
 
@@ -238,9 +238,10 @@ docker compose exec postgres createdb -U postgres faker
 
 ### 3. Follow an event
 
-Activate the virtual environment in each terminal. Start the consumer first. It creates ten tables in `faker`. Topic warnings can appear until the producer publishes to each topic.
+Activate the virtual environment in each terminal. Prepare all ten topics, then start the consumer. It creates ten tables in `faker`.
 
 ```bash
+python -m scripts.prepare_faker_topics
 python -m src.consumers.consumer_5_faker
 ```
 
@@ -258,6 +259,37 @@ docker compose exec postgres psql -U postgres -d faker -c "SELECT name, email, p
 ```
 
 Stop each Python loop with Ctrl+C. On a disposable setup, `docker compose stop kafka postgres` stops the two services and retains their containers and data.
+
+### How Faker handles interruptions
+
+**Topics and partitions.** Each package in [faker_packages.json](faker_packages.json) has a lowercase `fake-data.<package>` topic. Kafka treats `fake_data_person` as a separate topic. The setup command leaves that topic and its history untouched. It creates only missing topics with one partition and one replica for this single-broker lab. A partition is an ordered log. There is no ordering guarantee across topics.
+
+Run `python -m scripts.prepare_faker_topics` before starting either client. Repeating it is safe. It checks for partition leaders with a 10-second budget. If it fails, check the advertised address, broker availability and permissions before retrying. The Faker clients disable implicit topic creation.
+
+**Delivery.** The producer queues an event and calls `poll()` to handle delivery reports between sends. A successful report means Kafka acknowledged the event. PostgreSQL persistence happens later. The request timeout is 3 seconds and the delivery timeout is 10 seconds per message, including retries. A full queue or delivery failure stops generation and returns a nonzero exit code. Ctrl+C allows up to 2 seconds for the final flush. Remaining messages are reported as unconfirmed and purged locally. An in-flight message might already have reached Kafka.
+
+**Offsets and replay.** Kafka shares partitions among members of `faker-consumer-group`. The group stores the next offset to read for each partition. The consumer commits the database transaction first, then synchronously confirms that message's next offset. A failure stops the loop so a later message cannot skip the failed one. On restart, `earliest` selects the oldest available offset only when there is no valid committed offset.
+
+This gives **at-least-once processing** for retained events. A crash between the SQL and Kafka commits can insert a duplicate. The preview consumer (`--test`) joins `faker-preview` without writing rows or committing offsets. It can replay old events and still requires Kafka.
+
+### Replay exercise for a disposable environment
+
+Use a fresh, isolated broker and database with the sample names. Leave the random producer stopped. Prepare topics twice and start the normal consumer. In another terminal, run the console producer and enter one JSON line at a time.
+
+```bash
+docker compose exec kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic fake-data.person
+```
+
+1. Enter `{"package":"person","name":"A"}`. Use the checks below to wait for row A and `CURRENT-OFFSET` 1 on partition 0. Stop the consumer with Ctrl+C.
+2. Enter `{"package":"person","name":"B"}`. Run `python -m src.consumers.consumer_5_faker --test` and stop it after B. Expect only A in SQL and offset 1.
+3. Run `python -m pdb -m src.consumers.consumer_5_faker`. At the initial prompt enter `break insert_data` to stop inside the insert function. Continue with `c`. Quit with `q` before the insert. B remains pending.
+4. Repeat the breakpoint run. This time enter `return` at the breakpoint to finish the SQL function, then `q` at its return before the Kafka commit. Expect A and B with offset 1.
+5. Restart the normal consumer. B is replayed, leaving A, B, B with offset 2. No offset reset is required.
+
+```bash
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group faker-consumer-group --describe
+docker compose exec postgres psql -U postgres -d faker -c "SELECT id, name FROM faker_person ORDER BY id"
+```
 
 ## Configuration
 
@@ -321,9 +353,9 @@ docker compose exec postgres psql -U postgres -d public_apis -c "SELECT count(*)
 
 See [PROJECT_COMMANDS.txt](PROJECT_COMMANDS.txt) for the modules to launch in separate terminals.
 
-**Offline checks** — Run `python -m pytest -q tests/test_contracts.py` alone. It checks subscriptions and Faker SQL parameters with simulated clients. Other scripts under `tests/` may contact live services. To preview synthetic data offline, run `python -m src.producers.producer_5_faker --test` and interrupt with Ctrl+C.
+**Offline checks** — Run `python -m pytest -q tests/test_contracts.py tests/test_faker_reliability.py` alone. These tests cover subscriptions, SQL parameters, delivery failures and offset handling with simulated clients. Other scripts under `tests/` may contact live services. To preview synthetic data offline, run `python -m src.producers.producer_5_faker --test` and interrupt with Ctrl+C.
 
-**Live checks** — Consumers with `--test` skip database writes but join their normal Kafka groups and can advance offsets. Producers with `--test` skip publishing. Producer 1 still tails a file, producers 2 and 3 call Pi-hole, producer 3 also uses SSH, and producer 4 reads PostgreSQL and calls external APIs. Use disposable resources for these checks.
+**Live checks** — Consumers 1–4 with `--test` skip database writes but join their normal Kafka groups and can advance offsets. Consumer 5 uses a separate preview group. Producers with `--test` skip publishing. Producer 1 still tails a file, producers 2 and 3 call Pi-hole, producer 3 also uses SSH, and producer 4 reads PostgreSQL and calls external APIs. Use disposable resources for these checks.
 
 ---
 

@@ -1,9 +1,9 @@
 import sys
 import json
 import psycopg2
-import time
 from datetime import datetime
-from confluent_kafka import Consumer
+from confluent_kafka import Consumer, KafkaException
+from src.faker_topics import PACKAGES, TOPICS
 from config import config
 
 # ============================================================
@@ -37,6 +37,7 @@ def connect_db():
         port=PG_PORT,
         dbname=PG_DB,
         user=PG_USER,
+        connect_timeout=5,
         password=PG_PASSWORD
     )
     return conn
@@ -189,18 +190,18 @@ def ensure_tables(conn):
     conn.commit()
     cur.close()
 
-# Only these fixed identifiers are interpolated into SQL.
+# SQL identifiers stay fixed even when the topic configuration changes.
 PACKAGE_COLUMNS = {
-    "fake-data.person": ("faker_person", ['name', 'first_name', 'last_name', 'email', 'phone', 'cellphone', 'cpf', 'rg', 'job']),
-    "fake-data.address": ("faker_address", ['street', 'number', 'city', 'state', 'state_abbr', 'zipcode', 'country', 'full_address']),
-    "fake-data.internet": ("faker_internet", ['url', 'domain', 'ipv4', 'ipv6', 'mac', 'user_agent', 'slug']),
-    "fake-data.text": ("faker_text", ['sentence', 'paragraph', 'text', 'word', 'words']),
-    "fake-data.numbers": ("faker_numbers", ['random_int', 'random_digit', 'random_number', 'pyint', 'pystr']),
-    "fake-data.dates": ("faker_dates", ['date', 'datetime', 'time', 'date_this_year', 'date_this_month', 'future_date', 'past_date']),
-    "fake-data.credit": ("faker_credit", ['card_number', 'card_provider', 'card_security_code', 'iban', 'bic']),
-    "fake-data.company": ("faker_company", ['name', 'suffix', 'catch_phrase', 'industry']),
-    "fake-data.misc": ("faker_misc", ['color', 'hex_color', 'uuid', 'file_extension', 'mime_type', 'emoji', 'password']),
-    "fake-data.geo": ("faker_geo", ['latitude', 'longitude', 'coordinate']),
+    PACKAGES["person"]["topic"]: ("faker_person", ['name', 'first_name', 'last_name', 'email', 'phone', 'cellphone', 'cpf', 'rg', 'job']),
+    PACKAGES["address"]["topic"]: ("faker_address", ['street', 'number', 'city', 'state', 'state_abbr', 'zipcode', 'country', 'full_address']),
+    PACKAGES["internet"]["topic"]: ("faker_internet", ['url', 'domain', 'ipv4', 'ipv6', 'mac', 'user_agent', 'slug']),
+    PACKAGES["text"]["topic"]: ("faker_text", ['sentence', 'paragraph', 'text', 'word', 'words']),
+    PACKAGES["numbers"]["topic"]: ("faker_numbers", ['random_int', 'random_digit', 'random_number', 'pyint', 'pystr']),
+    PACKAGES["dates"]["topic"]: ("faker_dates", ['date', 'datetime', 'time', 'date_this_year', 'date_this_month', 'future_date', 'past_date']),
+    PACKAGES["credit"]["topic"]: ("faker_credit", ['card_number', 'card_provider', 'card_security_code', 'iban', 'bic']),
+    PACKAGES["company"]["topic"]: ("faker_company", ['name', 'suffix', 'catch_phrase', 'industry']),
+    PACKAGES["misc"]["topic"]: ("faker_misc", ['color', 'hex_color', 'uuid', 'file_extension', 'mime_type', 'emoji', 'password']),
+    PACKAGES["geo"]["topic"]: ("faker_geo", ['latitude', 'longitude', 'coordinate']),
 }
 
 # SQL column to event key, scoped by table because "name" has two meanings.
@@ -239,53 +240,53 @@ def insert_data(conn, data, table_name, fields):
 # ============================================================
 def main():
     conf = {
-        'bootstrap.servers': config.KAFKA_BOOTSTRAP,
-        'group.id': 'faker-consumer-group',
-        'auto.offset.reset': 'earliest'
+        "bootstrap.servers": config.KAFKA_BOOTSTRAP,
+        "group.id": "faker-preview" if TEST_MODE else "faker-consumer-group",
+        "auto.offset.reset": "earliest",
+        "enable.auto.commit": False,
+        "enable.auto.offset.store": False,
+        "allow.auto.create.topics": False,
     }
-    
     consumer = Consumer(conf)
-    topics = list(PACKAGE_COLUMNS)
-    consumer.subscribe(topics)
-    
-    conn = connect_db()
-    if not TEST_MODE:
-        ensure_tables(conn)
-        print(f"✅ Connected to PostgreSQL. Listening to topics: {topics}")
-    else:
-        print(f"🧪 TEST MODE: Listening to topics: {topics}")
-    
+    conn = None
     try:
+        if not TEST_MODE:
+            conn = connect_db()
+            ensure_tables(conn)
+        consumer.subscribe(TOPICS)
+        print(f"Listening to topics: {TOPICS}")
         while True:
             msg = consumer.poll(1.0)
             if msg is None:
                 continue
             if msg.error():
-                print(f"⚠️ Error: {msg.error()}")
-                continue
-            
-            data = json.loads(msg.value().decode('utf-8'))
-            source = msg.topic()
-            
+                raise KafkaException(msg.error())
+
+            data = json.loads(msg.value())
             if SHOW_RECEIVED_MESSAGES:
-                package = data.get('package', 'unknown')
-                print(f"\n📥 Received from {source}:")
-                print(f"   Package: {package}")
-                print(f"   Data: {json.dumps(data, indent=2)[:200]}...")
-            
-            if not TEST_MODE:
-                table, fields = PACKAGE_COLUMNS[source]
-                insert_data(conn, data, table, fields)
+                print(
+                    f"Received from {msg.topic()} [{msg.partition()}] at offset {msg.offset()}"
+                )
+                print(json.dumps(data, indent=2)[:200])
+            if TEST_MODE:
+                continue
 
-            time.sleep(0.1)
-            
+            table, fields = PACKAGE_COLUMNS[msg.topic()]
+            insert_data(conn, data, table, fields)
+            # Kafka stores the next offset. Never advance past a failed SQL write.
+            for partition in consumer.commit(message=msg, asynchronous=False):
+                if partition.error:
+                    raise KafkaException(partition.error)
     except KeyboardInterrupt:
-        print("\n🛑 Consumer interrupted by user.")
+        print("Consumer interrupted.")
     finally:
-        if not TEST_MODE and conn:
-            conn.close()
-        consumer.close()
-        print("✅ Consumer closed.")
+        try:
+            if conn is not None:
+                conn.close()
+        finally:
+            consumer.close()
+        print("Consumer closed.")
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()
