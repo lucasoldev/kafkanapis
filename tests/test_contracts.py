@@ -90,7 +90,7 @@ def test_faker_contracts(flows):
         table, fields = consumer.PACKAGE_COLUMNS[package["topic"]]
         assert table == f"faker_{name}"
         conn = Mock()
-        consumer.insert_data(conn, event, table, fields)
+        consumer.insert_data(conn, event, table, fields, consumer.event_key(event, None))
         query, values = conn.cursor.return_value.execute.call_args.args
         assert f"INSERT INTO {table} (timestamp, {', '.join(fields)})" in query
         assert None not in values

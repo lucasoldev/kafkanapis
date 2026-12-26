@@ -1,5 +1,6 @@
 """Offline checks for Faker setup, delivery and restart boundaries."""
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
@@ -135,3 +136,58 @@ def test_failed_delivery_is_visible(failure, capsys):
         assert capsys.readouterr().err
         client.flush.assert_called_once_with(2)
         client.close.assert_called_once()
+
+
+def test_event_identity_survives_republication():
+    first = writer.generate_package("person")
+    second = writer.generate_package("person")
+    assert first["event_id"] != second["event_id"]
+    key = reader.event_key(first, None)
+    assert key == f"uuid:{first['event_id']}"
+    assert reader.event_key({"event_id": first["event_id"].upper()}, None) == key
+
+
+def test_legacy_identity_uses_kafka_position():
+    msg = Mock()
+    msg.topic.return_value = "fake-data.person"
+    msg.partition.return_value = 2
+    msg.offset.return_value = 9
+    assert reader.event_key({}, msg) == "kafka:fake-data.person:2:9"
+    msg.offset.return_value = 10
+    assert reader.event_key({}, msg) == "kafka:fake-data.person:2:10"
+
+
+@pytest.mark.parametrize("value", [None, "", 42, "not-a-uuid"])
+def test_invalid_id_never_falls_back_to_position(clients, value):
+    kafka, db, msg = clients
+    msg.value.return_value = json.dumps({"event_id": value}).encode()
+    with pytest.raises(ValueError):
+        reader.main()
+    db.cursor.assert_not_called()
+    kafka.commit.assert_not_called()
+
+
+def test_duplicate_commits_offset_without_another_insert(clients):
+    kafka, db, msg = clients
+    cursor = db.cursor.return_value
+    cursor.fetchone.return_value = None
+    reader.main()
+    cursor.execute.assert_called_once()
+    sql, _ = cursor.execute.call_args.args
+    assert "ON CONFLICT (event_key) DO NOTHING" in sql
+    db.commit.assert_called_once()
+    kafka.commit.assert_called_once_with(message=msg, asynchronous=False)
+
+
+def test_insert_failure_rolls_back_key_and_leaves_offset_pending(clients):
+    kafka, db, _ = clients
+    cursor = db.cursor.return_value
+    cursor.execute.side_effect = [None, RuntimeError("business insert failed")]
+    with pytest.raises(RuntimeError, match="business insert failed"):
+        reader.main()
+    assert "faker_processed_events" in cursor.execute.call_args_list[0].args[0]
+    assert "faker_person" in cursor.execute.call_args_list[1].args[0]
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
+    kafka.commit.assert_not_called()
+    cursor.close.assert_called_once()

@@ -3,6 +3,7 @@ import json
 import time
 import random
 from decimal import Decimal
+from uuid import uuid4
 from datetime import date, datetime
 from faker import Faker
 from confluent_kafka import KafkaException, Producer
@@ -39,7 +40,7 @@ def convert_to_serializable(obj):
 def generate_package(package_name):
     """Generate every field in the selected package."""
     package = PACKAGES[package_name]
-    data = {}
+    data = {"event_id": str(uuid4())}
     for method in package["methods"]:
         try:
             generator = getattr(fake, method)

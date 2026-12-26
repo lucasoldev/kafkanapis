@@ -2,6 +2,7 @@ import sys
 import json
 import psycopg2
 from datetime import datetime
+from uuid import UUID
 from confluent_kafka import Consumer, KafkaException
 from src.faker_topics import PACKAGES, TOPICS
 from config import config
@@ -46,6 +47,12 @@ def ensure_tables(conn):
     """Create tables for each Faker package if they don't exist."""
     cur = conn.cursor()
     
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS faker_processed_events (
+            event_key TEXT PRIMARY KEY
+        )
+    """)
+
     # Faker tables for each package
     cur.execute("""
         CREATE TABLE IF NOT EXISTS faker_person (
@@ -222,18 +229,42 @@ EVENT_KEYS = {
 }
 
 
-def insert_data(conn, data, table_name, fields):
-    """Generic insert function for Faker data."""
+def event_key(data, msg):
+    """Only legacy messages without an ID use their Kafka position."""
+    if "event_id" not in data:
+        return f"kafka:{msg.topic()}:{msg.partition()}:{msg.offset()}"
+
+    value = data["event_id"]
+    if not isinstance(value, str):
+        raise ValueError("event_id must be a UUID string")
+    return f"uuid:{UUID(value)}"
+
+
+def insert_data(conn, data, table_name, fields, key):
+    """Commit the event key and its business row in one transaction."""
     cur = conn.cursor()
-    placeholders = ', '.join(['%s'] * len(fields))
-    columns = ', '.join(fields)
-    keys = EVENT_KEYS.get(table_name, {})
-    values = [data.get(keys.get(field, field), data.get(field)) for field in fields]
-    
-    query = f"INSERT INTO {table_name} (timestamp, {columns}) VALUES (%s, {placeholders})"
-    cur.execute(query, [datetime.now()] + values)
-    conn.commit()
-    cur.close()
+    try:
+        cur.execute("""
+            INSERT INTO faker_processed_events (event_key) VALUES (%s)
+            ON CONFLICT (event_key) DO NOTHING
+            RETURNING event_key
+        """, (key,))
+        is_new = cur.fetchone() is not None
+        if is_new:
+            placeholders = ", ".join(["%s"] * len(fields))
+            columns = ", ".join(fields)
+            keys = EVENT_KEYS.get(table_name, {})
+            values = [data.get(keys.get(field, field), data.get(field)) for field in fields]
+            query = f"INSERT INTO {table_name} (timestamp, {columns}) VALUES (%s, {placeholders})"
+            cur.execute(query, [datetime.now()] + values)
+        conn.commit()
+        return is_new
+    except (Exception, KeyboardInterrupt):
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+
 
 # ============================================================
 # Main consumer loop
@@ -272,7 +303,9 @@ def main():
                 continue
 
             table, fields = PACKAGE_COLUMNS[msg.topic()]
-            insert_data(conn, data, table, fields)
+            key = event_key(data, msg)
+            if not insert_data(conn, data, table, fields, key):
+                print(f"Already processed: {key}")
             # Kafka stores the next offset. Never advance past a failed SQL write.
             for partition in consumer.commit(message=msg, asynchronous=False):
                 if partition.error:

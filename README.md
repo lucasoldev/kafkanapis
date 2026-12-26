@@ -238,7 +238,7 @@ docker compose exec postgres createdb -U postgres faker
 
 ### 3. Follow an event
 
-Activate the virtual environment in each terminal. Prepare all ten topics, then start the consumer. It creates ten tables in `faker`.
+Activate the virtual environment in each terminal. Prepare all ten topics, then start the consumer. It creates ten package tables and the `faker_processed_events` table in `faker` if missing.
 
 ```bash
 python -m scripts.prepare_faker_topics
@@ -270,7 +270,26 @@ Run `python -m scripts.prepare_faker_topics` before starting either client. Repe
 
 **Offsets and replay.** Kafka shares partitions among members of `faker-consumer-group`. The group stores the next offset to read for each partition. The consumer commits the database transaction first, then synchronously confirms that message's next offset. A failure stops the loop so a later message cannot skip the failed one. On restart, `earliest` selects the oldest available offset only when there is no valid committed offset.
 
-This gives **at-least-once processing** for retained events. A crash between the SQL and Kafka commits can insert a duplicate. The preview consumer (`--test`) joins `faker-preview` without writing rows or committing offsets. It can replay old events and still requires Kafka.
+The preview consumer (`--test`) joins `faker-preview` without writing rows or committing offsets. It can replay old events and still requires Kafka.
+
+### Idempotent processing
+
+The producer generates a UUID in `event_id` once per event. Keep that ID when retrying or republishing the event, even at a different offset. The Kafka message key still identifies the package. Two events with the same data and different IDs are independent. Reusing an ID for changed data leaves the first committed row unchanged.
+
+For each record the consumer performs these steps.
+
+1. Resolve the identity. A valid UUID maps to `uuid:<id>`. A message without `event_id` uses `kafka:<topic>:<partition>:<offset>`. An invalid or null ID stops processing and leaves the offset pending.
+2. Insert the identity into `faker_processed_events` using its primary key and `ON CONFLICT DO NOTHING RETURNING`. Only a newly inserted key triggers a package insert. PostgreSQL commits both writes in one transaction. A failed insert rolls back the key as well.
+3. Confirm the next Kafka offset after the SQL commit, including when PostgreSQL recognized a duplicate. If the consumer stops between commits, the next attempt finds the key and skips the package insert.
+
+**Compatibility.** Existing rows stay untouched. Deduplication begins when an identity is first recorded. Legacy messages can be recognized at the same Kafka position, but republishing them at another offset gives them a new identity. The fallback assumes a stable cluster and topic history. Keep the identity table with its package data. It grows by one row per distinct event.
+
+| Concept | What happens during a failure |
+|---|---|
+| At-most-once | Committing the offset before processing can skip an event if the consumer crashes before writing it. |
+| At-least-once | Committing after processing allows a retained event to be delivered again after a crash. |
+| Idempotency | Repeating the same operation has the same effect as applying it once. Here the event key prevents a second package row. |
+| Exactly-once | Each event has exactly one committed effect within a defined boundary. This pipeline keeps Kafka and SQL commits separate. Its deduplication covers PostgreSQL rows for recorded identities and does not provide an atomic transaction across both systems. |
 
 ### Replay exercise for a disposable environment
 
@@ -281,14 +300,16 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-s
 ```
 
 1. Enter `{"package":"person","name":"A"}`. Use the checks below to wait for row A and `CURRENT-OFFSET` 1 on partition 0. Stop the consumer with Ctrl+C.
-2. Enter `{"package":"person","name":"B"}`. Run `python -m src.consumers.consumer_5_faker --test` and stop it after B. Expect only A in SQL and offset 1.
+2. Enter `{"package":"person","name":"B","event_id":"fc7c85a4-3187-45b6-8df6-fcc02e43cd72"}`. Run `python -m src.consumers.consumer_5_faker --test` and stop it after B. Expect only A in SQL and offset 1.
 3. Run `python -m pdb -m src.consumers.consumer_5_faker`. At the initial prompt enter `break insert_data` to stop inside the insert function. Continue with `c`. Quit with `q` before the insert. B remains pending.
 4. Repeat the breakpoint run. This time enter `return` at the breakpoint to finish the SQL function, then `q` at its return before the Kafka commit. Expect A and B with offset 1.
-5. Restart the normal consumer. B is replayed, leaving A, B, B with offset 2. No offset reset is required.
+5. Restart the normal consumer. B is replayed. Look for `Already processed` and verify that only A and B remain with offset 2.
+6. Paste the same B line again. The offset advances to 3 and the table still has two rows. Change the final UUID digit to `3` and send it again. Expect three rows and offset 4.
 
 ```bash
 docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group faker-consumer-group --describe
 docker compose exec postgres psql -U postgres -d faker -c "SELECT id, name FROM faker_person ORDER BY id"
+docker compose exec postgres psql -U postgres -d faker -c "SELECT event_key FROM faker_processed_events"
 ```
 
 ## Configuration
