@@ -14,6 +14,7 @@
 - [Overview](#overview)
 - [Architecture](#architecture)
 - [Project Structure](#project-structure)
+- [Windows control panel](#windows-control-panel)
 - [Features](#features)
 - [Tech Stack](#tech-stack)
 - [Getting Started](#getting-started)
@@ -87,6 +88,7 @@ kafkanapis/
 │   └── requirements.txt
 ├── README.md
 ├── requirements.txt
+├── requirements-gui.txt
 ├── scripts/
 │   ├── __init__.py
 │   ├── insert_public_apis.py
@@ -94,6 +96,8 @@ kafkanapis/
 │   └── prepare_pipeline_topics.py
 ├── src/
 │   ├── __init__.py
+│   ├── control_panel.py
+│   ├── panel_worker.py
 │   ├── faker_topics.py
 │   ├── pipeline_topics.py
 │   ├── consumers/
@@ -114,6 +118,7 @@ kafkanapis/
 │       └── producer_5_faker.py
 ├── tests/
 │   ├── __init__.py
+│   ├── test_control_panel.py
 │   ├── test_contracts.py
 │   ├── test_faker_reliability.py
 │   ├── test_pipeline_reliability.py
@@ -162,16 +167,46 @@ kafkanapis/
 
 ---
 
-## 🚧 **Control Interface (In Development)**
+## Windows control panel
 
-I am building a **graphical interface** (using PyQt6) to manage producers and consumers directly. The interface will allow:
+The optional PyQt6 panel manages four local producers and five local consumers. It starts with all nine rows stopped and makes no network requests on launch. The Raspberry Pi file producer stays on the device.
 
-- **Start** each producer and consumer individually
-- **Stop** and **restart** services
-- **View the status** of each component in real-time
-- **Control** the data pipeline without using the terminal
+![Windows control panel running Faker and Public APIs with synthetic data](docs/specs/005-graphical-interface/control-panel.png)
 
-The interface is under active development and will soon be fully integrated into the project.
+### Install and launch from PowerShell
+
+Use native Windows Python 3.13 and open PowerShell in the repository root. Keep the Windows environment separate from a WSL virtual environment. These commands work without activating a shell script.
+
+```powershell
+py -3.13 -m venv .venv-win
+.\.venv-win\Scripts\python.exe -m pip install -r requirements-gui.txt
+.\.venv-win\Scripts\python.exe -m pip check
+if (!(Test-Path .env)) { Copy-Item .env-example .env }
+.\.venv-win\Scripts\python.exe -m src.control_panel
+```
+
+For subsequent launches, run just the last command. The panel starts every module with the same interpreter and project root. The old `tests/pyqt-test.py` entry point opens the same panel.
+
+### Run without Pi-hole
+
+- **Offline smoke test** — Check **Test** on the Faker producer and click **Start**. Generated data appears in the process log without Kafka or PostgreSQL. Use **Restart** and **Stop** to check the controls.
+- **Faker** — Follow [Getting Started](#getting-started) for Kafka, PostgreSQL and the Faker database. Run `.\.venv-win\Scripts\python.exe -m scripts.prepare_faker_topics`.
+- **Public APIs** — Prepare the [flow 4 database and catalog](#sql-for-flows-14) and run `.\.venv-win\Scripts\python.exe -m scripts.prepare_pipeline_topics`. Public requests require internet access. Topic preparation uses Kafka and does not contact Pi-hole. Preserve the current `PUBLIC_APIS_TOPIC` in an existing installation.
+- For either live flow, leave **Test** unchecked and start the consumer before its producer. The panel leaves Docker, database setup and topic preparation under your control. Leave the Pi-hole rows stopped when the device is offline.
+
+**Test** passes `--test` to that row. Preview consumers read Kafka in separate groups without SQL writes or offset commits. Public APIs still reads its PostgreSQL catalog and makes HTTP requests. Pi-hole producers can still use HTTP or SSH.
+
+### Process ownership and logs
+
+**Start** launches one instance per row in this window. **Running** reports a live process and does not guarantee that its dependencies are healthy. **Failed** allows a new attempt. The log identifies each module, output channel and exit code. It keeps up to 2,000 lines in memory and trims large bursts. **Clear** only clears the display.
+
+**Stop** requests the same cleanup path as Ctrl+C. **Restart** waits for exit before starting another instance. Closing the window cancels pending restarts and stops all processes started here. An unresponsive process gets 15 seconds before forced shutdown, which can leave a message unconfirmed. The panel never adopts processes started elsewhere. Avoid running the same producer in another console if you want a single source.
+
+Run the panel tests from PowerShell with disposable processes and no external services.
+
+```powershell
+.\.venv-win\Scripts\python.exe -m pytest -q tests/test_control_panel.py
+```
 
 ---
 
@@ -342,7 +377,7 @@ Flow 3 uses the same five configured names on both ends. Flow 2 ignores the old 
 
 **Raspberry Pi only** — The file producer uses `kafka-python`. Its separate environment uses [raspberry-files/requirements.txt](raspberry-files/requirements.txt) and [raspberry-files/.env-example](raspberry-files/.env-example). Run `python producer.py` from that directory only when setting up a dedicated producer. Avoid running a second copy alongside systemd.
 
-**Optional GUI** — The prototype in `tests/pyqt-test.py` needs PyQt6 and qtawesome in a desktop environment. Its hardcoded Windows interpreter path must match the local installation.
+**Optional GUI** — See the [Windows control panel](#windows-control-panel) for native installation and per-process controls.
 
 ### Reliability for flows 1–4
 
