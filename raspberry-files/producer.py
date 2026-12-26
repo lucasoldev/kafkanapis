@@ -3,6 +3,7 @@ import sys
 import time
 import json
 import subprocess
+from uuid import uuid4
 from kafka import KafkaProducer
 from config import config
 
@@ -19,14 +20,6 @@ if TEST_MODE:
 # ============================================================
 SHOW_SENT_MESSAGES = True  # Set to False to disable
 
-# Connect to Kafka (only if not in test mode)
-if not TEST_MODE:
-    producer = KafkaProducer(
-        bootstrap_servers=config.KAFKA_BOOTSTRAP,
-        value_serializer=lambda v: json.dumps(v).encode('utf-8')
-    )
-else:
-    producer = None
 
 def parse_pihole_log_line(line):
     """Parse a Pi-hole log line and return a structured dictionary."""
@@ -34,76 +27,101 @@ def parse_pihole_log_line(line):
         parts = line.strip().split()
         if len(parts) >= 5:
             timestamp = f"{parts[0]} {parts[1]} {parts[2]}"
-            
+
             # Try to find the client IP (if there is "from <IP>")
             client_ip = None
             for i, part in enumerate(parts):
-                if part == 'from' and i + 1 < len(parts):
+                if part == "from" and i + 1 < len(parts):
                     client_ip = parts[i + 1]
                     break
-            
+
             # Extract the domain (usually after "cached" or "query")
             domain = None
             for i, part in enumerate(parts):
-                if part == 'cached' and i + 1 < len(parts):
+                if part == "cached" and i + 1 < len(parts):
                     domain = parts[i + 1]
                     break
-                if part == 'query' and i + 2 < len(parts):
+                if part == "query" and i + 2 < len(parts):
                     domain = parts[i + 2]
                     break
-                if part == 'gravity' and i + 2 < len(parts):
+                if part == "gravity" and i + 2 < len(parts):
                     domain = parts[i + 2]
                     break
-            
-            return {
-                'timestamp': timestamp,
-                'client_ip': client_ip if client_ip else 'unknown',
-                'domain': domain if domain else 'unknown',
-                'raw': line.strip()
-            }
-        return {'raw': line.strip()}
-    except Exception as e:
-        return {'raw': line.strip(), 'error': str(e)}
 
-def monitor_pihole_log():
+            return {
+                "timestamp": timestamp,
+                "client_ip": client_ip if client_ip else "unknown",
+                "domain": domain if domain else "unknown",
+                "raw": line.strip(),
+            }
+        return {"raw": line.strip()}
+    except Exception as e:
+        return {"raw": line.strip(), "error": str(e)}
+
+
+def monitor_pihole_log(producer):
     """Monitor the Pi-hole log file in real-time using tail -f."""
     print(f"🔍 Monitoring {config.PIHOLE_LOG_PATH}...")
     print(f"📤 Sending to topic: {config.PIHOLE_LOG_TOPIC}")
     print(f"📡 Kafka: {config.KAFKA_BOOTSTRAP}")
-    
+
     process = subprocess.Popen(
-        ['tail', '-f', config.PIHOLE_LOG_PATH],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True
+        ["tail", "-f", config.PIHOLE_LOG_PATH], stdout=subprocess.PIPE, text=True
     )
-    
+
     try:
-        for line in iter(process.stdout.readline, ''):
+        for line in iter(process.stdout.readline, ""):
             if line:
                 data = parse_pihole_log_line(line)
-                data['source'] = 'pi-hole-file'
-                data['timestamp_epoch'] = time.time()
-                
+                data["event_id"] = str(uuid4())
+                data["source"] = "pi-hole-file"
+                data["timestamp_epoch"] = time.time()
+
                 # In test mode, always display the data
                 if TEST_MODE:
-                    print(f"\n🧪 [TEST] Message would be sent to {config.PIHOLE_LOG_TOPIC}:")
+                    print(
+                        f"\n🧪 [TEST] Message would be sent to {config.PIHOLE_LOG_TOPIC}:"
+                    )
                     print(json.dumps(data, indent=2))
                 elif SHOW_SENT_MESSAGES:
                     print(f"\n📤 Sending to {config.PIHOLE_LOG_TOPIC}:")
                     print(json.dumps(data, indent=2))
-                
-                if not TEST_MODE and producer:
-                    producer.send(config.PIHOLE_LOG_TOPIC, data)
-                    producer.flush()
-                    if SHOW_SENT_MESSAGES:
-                        print(f"✅ Message sent to {config.PIHOLE_LOG_TOPIC}")
-    except KeyboardInterrupt:
-        print("\n🛑 Monitoring interrupted by user.")
-    finally:
-        if not TEST_MODE and producer:
-            producer.close()
-            print("✅ Producer closed.")
 
-if __name__ == '__main__':
-    monitor_pihole_log()
+                if producer is not None:
+                    future = producer.send(config.PIHOLE_LOG_TOPIC, data)
+                    future.get(timeout=10)
+                    if SHOW_SENT_MESSAGES:
+                        print(f"Message delivered to {config.PIHOLE_LOG_TOPIC}")
+        raise RuntimeError("Pi-hole log reader exited unexpectedly")
+    finally:
+        process.stdout.close()
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def main():
+    producer = None
+    try:
+        if not TEST_MODE:
+            producer = KafkaProducer(
+                bootstrap_servers=config.KAFKA_BOOTSTRAP,
+                value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+                allow_auto_create_topics=False,
+                max_block_ms=5000,
+                request_timeout_ms=5000,
+                delivery_timeout_ms=10000,
+            )
+        monitor_pihole_log(producer)
+    except KeyboardInterrupt:
+        print("Monitoring interrupted. Any pending delivery is unconfirmed.")
+    finally:
+        if producer is not None:
+            producer.close(timeout=2)
+
+
+if __name__ == "__main__":
+    main()

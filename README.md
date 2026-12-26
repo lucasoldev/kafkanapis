@@ -89,9 +89,13 @@ kafkanapis/
 ├── requirements.txt
 ├── scripts/
 │   ├── __init__.py
-│   └── insert_public_apis.py
+│   ├── insert_public_apis.py
+│   ├── prepare_faker_topics.py
+│   └── prepare_pipeline_topics.py
 ├── src/
 │   ├── __init__.py
+│   ├── faker_topics.py
+│   ├── pipeline_topics.py
 │   ├── consumers/
 │   │   ├── __init__.py
 │   │   ├── consumer_1_logs.py
@@ -99,9 +103,11 @@ kafkanapis/
 │   │   ├── consumer_3_api_ideas.py
 │   │   ├── consumer_4_public_apis.py
 │   │   ├── consumer_5_faker.py
+│   │   ├── processing.py
 │   │   └── test_consumer.py
 │   └── producers/
 │       ├── __init__.py
+│       ├── delivery.py
 │       ├── producer_2_api_logs.py
 │       ├── producer_3_api_ideas.py
 │       ├── producer_4_public_apis.py
@@ -109,6 +115,8 @@ kafkanapis/
 ├── tests/
 │   ├── __init__.py
 │   ├── test_contracts.py
+│   ├── test_faker_reliability.py
+│   ├── test_pipeline_reliability.py
 │   ├── test.py
 │   ├── test_pihole_ideas_api.py
 │   ├── test_pihole_log_api.py
@@ -148,7 +156,7 @@ kafkanapis/
 | `consumer_1_logs.py` | Subscribes to `pi-hole.logs.file` (local logs) |
 | `consumer_2_api_logs.py` | Subscribes to `pi-hole.logs.api.*` (API logs) |
 | `consumer_3_api_ideas.py` | Subscribes to `pi-hole.ideas.*` (metrics) |
-| `consumer_4_public_apis.py` | Subscribes to `public_apis_results` (public APIs) |
+| `consumer_4_public_apis.py` | Subscribes to `PUBLIC_APIS_TOPIC` (default `public-apis.results`) |
 | `consumer_5_faker.py` | Subscribes to `fake-data.*` topics (Faker data) |
 
 
@@ -215,7 +223,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m pip check
 cp .env-example .env
-python -m pytest -q tests/test_contracts.py tests/test_faker_reliability.py
+python -m pytest -q tests/test_contracts.py tests/test_faker_reliability.py tests/test_pipeline_reliability.py
 docker compose config --quiet
 ```
 
@@ -330,11 +338,38 @@ The backend uses `confluent_kafka` and `psycopg2-binary`. All local clients use 
 | 4 · Public APIs | `PUBLIC_APIS_TOPIC` | Internet access and a populated catalog | `DB_PUBLIC_APIS` |
 | 5 · Faker | Ten `fake-data.*` topics | Local JSON file and Faker | `FAKER_DB` |
 
-For existing deployments, retain the active topic names on both ends. Flow 3 now reads the same settings in both processes. To keep receiving the producer's original dotted topics, copy the five dotted values from the example before restarting either process. Flow 2 ignores the old `PIHOLE_API_LOG_TOPIC` setting.
+Flow 3 uses the same five configured names on both ends. Flow 2 ignores the old `PIHOLE_API_LOG_TOPIC` setting.
 
 **Raspberry Pi only** — The file producer uses `kafka-python`. Its separate environment uses [raspberry-files/requirements.txt](raspberry-files/requirements.txt) and [raspberry-files/.env-example](raspberry-files/.env-example). Run `python producer.py` from that directory only when setting up a dedicated producer. Avoid running a second copy alongside systemd.
 
 **Optional GUI** — The prototype in `tests/pyqt-test.py` needs PyQt6 and qtawesome in a desktop environment. Its hardcoded Windows interpreter path must match the local installation.
+
+### Reliability for flows 1–4
+
+From the repository root, configure the actual topic names in `.env` and start the broker. Run the following command before starting any external producer or consumer.
+
+```bash
+python -m scripts.prepare_pipeline_topics
+```
+
+This prepares ten topics (one file, three API logs, five metrics, one public results topic). It creates missing topics with one partition and one replica, then checks for leaders within a 10-second budget. Repeating the command leaves existing topics intact. Faker keeps its own preparation command. Prepare the SQL tables below, start the desired consumer, then start its producer using [PROJECT_COMMANDS.txt](PROJECT_COMMANDS.txt).
+
+**Existing installations.** Set `PUBLIC_APIS_TOPIC=public_apis_results` if that is your current topic. New installations default to `public-apis.results`. The SQL table stays `public_apis_results` in both cases. Keep `PIHOLE_LOCAL_LOG_TOPIC` equal to the remote `PIHOLE_LOG_TOPIC`, including any legacy spelling. Changing a topic name does not move history or group offsets.
+
+| Source | One event represents | Normal consumer group |
+|---|---|---|
+| Pi-hole file | One observed log line | `logs-consumer-group` |
+| Pi-hole API logs | One entry from one endpoint | `api-logs-consumer-group` |
+| Pi-hole API ideas | One snapshot, including every item in a list | `api-ideas-consumer-group` |
+| Public APIs | One request result | `public-apis-consumer-group` |
+
+Each consumer creates `processed_events` in its configured database and uses the same [identity rules as Faker](#idempotent-processing). The event key and all business rows commit together. For example, a failed second client in a top-clients snapshot rolls back the first client and the key. Only after SQL succeeds does the consumer commit the next Kafka offset, including on a recognized replay. If processing or offset confirmation fails, fix the cause and restart the same group. Preview groups append `-preview` and never open PostgreSQL or commit offsets.
+
+**Collection limits.** API Logs advances the in-memory `nextID` of an endpoint only after the whole page is acknowledged in normal mode. A failed page can have partially delivered entries. A restart resets the source cursor. Reading a line again, fetching a page again or repeating a request creates new UUIDs. Deduplication protects Kafka replays and republications that retain the ID. It cannot recover events lost before Kafka acknowledged them.
+
+**Timeouts.** Producers 2–4 use a 3-second Kafka request timeout, 10-second delivery timeout per event and up to 11 seconds to wait for batch reports after enqueueing. Queue or delivery errors stop the producer. Shutdown allows 2 seconds for outstanding messages and reports unconfirmed deliveries. HTTP requests have a 10-second timeout. SSH uses 5-second timeouts for connection, banner, authentication and command I/O. The file producer allows 5 seconds for Kafka metadata or queue space, 10 seconds for delivery and 2 seconds each for stopping `tail` and closing Kafka. These limits apply to individual operations.
+
+**Validation boundaries.** Use synthetic logs, simulated HTTP and SSH responses and a disposable Kafka and PostgreSQL environment. To check recovery, interrupt after `persist` returns in `src/consumers/processing.py` and before the offset commit. Restart the same group and verify the business row count remains unchanged. A real Pi-hole is needed to verify authentication, pagination and response formats. File permissions, remote broker connectivity and SSH uptime require the Raspberry Pi. The local copy under `raspberry-files/` is independent of any deployed service.
 
 ### SQL for flows 1–4
 
@@ -374,9 +409,9 @@ docker compose exec postgres psql -U postgres -d public_apis -c "SELECT count(*)
 
 See [PROJECT_COMMANDS.txt](PROJECT_COMMANDS.txt) for the modules to launch in separate terminals.
 
-**Offline checks** — Run `python -m pytest -q tests/test_contracts.py tests/test_faker_reliability.py` alone. These tests cover subscriptions, SQL parameters, delivery failures and offset handling with simulated clients. Other scripts under `tests/` may contact live services. To preview synthetic data offline, run `python -m src.producers.producer_5_faker --test` and interrupt with Ctrl+C.
+**Offline checks** — Run `python -m pytest -q tests/test_contracts.py tests/test_faker_reliability.py tests/test_pipeline_reliability.py` alone. These tests cover subscriptions, SQL parameters, delivery failures and offset handling with simulated clients. Other scripts under `tests/` may contact live services. To preview synthetic data offline, run `python -m src.producers.producer_5_faker --test` and interrupt with Ctrl+C.
 
-**Live checks** — Consumers 1–4 with `--test` skip database writes but join their normal Kafka groups and can advance offsets. Consumer 5 uses a separate preview group. Producers with `--test` skip publishing. Producer 1 still tails a file, producers 2 and 3 call Pi-hole, producer 3 also uses SSH, and producer 4 reads PostgreSQL and calls external APIs. Use disposable resources for these checks.
+**Live checks** — All consumers with `--test` read Kafka using separate preview groups without writing to PostgreSQL or committing offsets. Producers with `--test` skip publishing. Producer 1 still tails a file, producers 2 and 3 call Pi-hole, producer 3 also uses SSH, and producer 4 reads PostgreSQL and calls external APIs. Use disposable resources for these checks.
 
 ---
 

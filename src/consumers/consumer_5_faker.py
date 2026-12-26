@@ -2,7 +2,7 @@ import sys
 import json
 import psycopg2
 from datetime import datetime
-from uuid import UUID
+from src.consumers.processing import event_key
 from confluent_kafka import Consumer, KafkaException
 from src.faker_topics import PACKAGES, TOPICS
 from config import config
@@ -227,17 +227,6 @@ EVENT_KEYS = {
     "faker_company": {"name": "company", "suffix": "company_suffix", "industry": "job"},
     "faker_misc": {"color": "color_name", "uuid": "uuid4"},
 }
-
-
-def event_key(data, msg):
-    """Only legacy messages without an ID use their Kafka position."""
-    if "event_id" not in data:
-        return f"kafka:{msg.topic()}:{msg.partition()}:{msg.offset()}"
-
-    value = data["event_id"]
-    if not isinstance(value, str):
-        raise ValueError("event_id must be a UUID string")
-    return f"uuid:{UUID(value)}"
 
 
 def insert_data(conn, data, table_name, fields, key):

@@ -9,10 +9,7 @@ from dotenv import dotenv_values
 
 @pytest.fixture(scope="module")
 def flows():
-    # Producers normally create a Kafka client on import.
-    with patch.dict("os.environ", dotenv_values(".env-example")), patch(
-        "confluent_kafka.Producer"
-    ):
+    with patch.dict("os.environ", dotenv_values(".env-example")):
         from src.consumers import (
             consumer_1_logs,
             consumer_2_api_logs,
@@ -32,9 +29,14 @@ def flows():
 
 
 def subscriptions(module):
-    with patch.object(module, "TEST_MODE", True), patch.object(
-        module, "Consumer"
-    ) as client:
+    from src.consumers import processing
+
+    with (
+        patch.object(module, "TEST_MODE", True),
+        patch.object(
+            module if hasattr(module, "Consumer") else processing, "Consumer"
+        ) as client,
+    ):
         client.return_value.poll.side_effect = KeyboardInterrupt
         if hasattr(module, "consume_logs"):
             module.consume_logs()
@@ -52,7 +54,9 @@ def test_log_file_topic(flows):
 def test_pihole_topics(flows, index, count, monkeypatch):
     producer, consumer = flows[index]
     client = Mock()
-    monkeypatch.setattr(producer, "producer", client)
+    client.produce.side_effect = lambda *args, callback, **kwargs: callback(
+        None, Mock()
+    )
     monkeypatch.setattr(producer, "get_sid", lambda: "synthetic")
     monkeypatch.setattr(producer.time, "sleep", Mock(side_effect=StopIteration))
     if index == 1:
@@ -63,7 +67,7 @@ def test_pihole_topics(flows, index, count, monkeypatch):
         monkeypatch.setattr(producer, "get_raspberry_uptime", lambda: "1 day")
         run = producer.produce_api_ideas
     with pytest.raises(StopIteration):
-        run()
+        run(client)
     sent = [call.args[0] for call in client.produce.call_args_list]
     assert len(set(sent)) == count
     assert sent == subscriptions(consumer)
@@ -71,7 +75,7 @@ def test_pihole_topics(flows, index, count, monkeypatch):
 
 def test_catalog_topic(flows):
     producer, consumer = flows[3]
-    assert subscriptions(consumer) == [producer.KAFKA_TOPIC] == ["public_apis_results"]
+    assert subscriptions(consumer) == [producer.KAFKA_TOPIC] == ["public-apis.results"]
 
 
 def test_faker_contracts(flows):
@@ -90,7 +94,9 @@ def test_faker_contracts(flows):
         table, fields = consumer.PACKAGE_COLUMNS[package["topic"]]
         assert table == f"faker_{name}"
         conn = Mock()
-        consumer.insert_data(conn, event, table, fields, consumer.event_key(event, None))
+        consumer.insert_data(
+            conn, event, table, fields, consumer.event_key(event, None)
+        )
         query, values = conn.cursor.return_value.execute.call_args.args
         assert f"INSERT INTO {table} (timestamp, {', '.join(fields)})" in query
         assert None not in values

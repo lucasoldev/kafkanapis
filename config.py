@@ -22,8 +22,8 @@ class Config:
     
     # Kafka
     KAFKA_BOOTSTRAP = os.getenv('KAFKA_BOOTSTRAP')
-    PIHOLE_LOCAL_LOG_TOPIC = os.getenv('PIHOLE_LOCAL_LOG_TOPIC')
-    PUBLIC_APIS_TOPIC = os.getenv('PUBLIC_APIS_TOPIC')
+    PIHOLE_LOCAL_LOG_TOPIC = os.getenv('PIHOLE_LOCAL_LOG_TOPIC', 'pi-hole.logs.file')
+    PUBLIC_APIS_TOPIC = os.getenv('PUBLIC_APIS_TOPIC', 'public-apis.results')
     PIHOLE_API_LOG_TOPIC = os.getenv('PIHOLE_API_LOG_TOPIC')  # Legacy setting
 
     # Pi-hole API Ideas Topics
